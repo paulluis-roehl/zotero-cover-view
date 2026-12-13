@@ -6,6 +6,7 @@ const MAX_CANVAS_PIXELS = 16_777_216;
 const PDFJS_MODULE_URL = "resource://zotero/reader/pdf/build/pdf.mjs";
 const PDFJS_WORKER_URL = "resource://zotero/reader/pdf/build/pdf.worker.mjs";
 const PDFJS_WEB_URL = "resource://zotero/reader/pdf/web/";
+const XHTML_NS = "http://www.w3.org/1999/xhtml";
 // PDF.js "enable": paint annotation appearances stored in the PDF itself.
 const PDFJS_ANNOTATION_MODE_ENABLE = 1;
 // PDFs up to the limit are read whole; larger ones in chunks, as PDF.js
@@ -50,6 +51,7 @@ interface PDFJSModule {
   ) => PDFDataRangeTransport;
   getDocument(
     options: PDFSource & {
+      ownerDocument: Document;
       cMapUrl: string;
       cMapPacked: boolean;
       standardFontDataUrl: string;
@@ -175,9 +177,12 @@ export async function findPDFCoverURI(
   const readFailure = new Promise<never>((_, reject) => (failRead = reject));
   const { source, abort } = await localPDFSource(pdfjs, filePath, failRead);
   let task: ReturnType<PDFJSModule["getDocument"]> | undefined;
+  const { frame, document: renderDocument } = createRenderFrame(win);
   try {
+    const ownerDocument = await renderDocument;
     task = pdfjs.getDocument({
       ...source,
+      ownerDocument,
       // Zotero's bundled resources only: local resource:// URLs, no network.
       cMapUrl: `${PDFJS_WEB_URL}cmaps/`,
       cMapPacked: true,
@@ -191,14 +196,52 @@ export async function findPDFCoverURI(
     return await Promise.race([
       readFailure,
       task.promise.then((document) =>
-        renderFirstPage(win, document, targetWidth),
+        renderFirstPage(ownerDocument, document, targetWidth),
       ),
     ]);
   } finally {
     abort();
     // A failed cleanup must not replace the cover or the original error.
     await task?.destroy().catch(() => {});
+    frame.remove();
   }
+}
+
+/**
+ * A hidden frame to render in. PDF.js appends the SVG filters of soft masks
+ * and transfer functions to `document.body`, which Zotero's main window lacks.
+ * `document` resolves once the frame has loaded: it then replaces its initial
+ * document, and filters added to that one would no longer apply.
+ */
+function createRenderFrame(win: Window): {
+  frame: HTMLIFrameElement;
+  document: Promise<Document>;
+} {
+  const frame = win.document.createElementNS(
+    XHTML_NS,
+    "iframe",
+  ) as HTMLIFrameElement;
+  Object.assign(frame.style, {
+    position: "fixed",
+    width: "0",
+    height: "0",
+    border: "0",
+    visibility: "hidden",
+    pointerEvents: "none",
+  });
+  const document = new Promise<Document>((resolve, reject) =>
+    frame.addEventListener(
+      "load",
+      () =>
+        frame.contentDocument
+          ? resolve(frame.contentDocument)
+          : reject(new Error("Cannot create PDF cover document")),
+      { once: true, capture: true },
+    ),
+  );
+  frame.src = "about:blank";
+  win.document.documentElement!.append(frame);
+  return { frame, document };
 }
 
 /**
@@ -264,7 +307,7 @@ async function readRange(
 }
 
 async function renderFirstPage(
-  win: Window,
+  ownerDocument: Document,
   document: PDFDocument,
   targetWidth?: number,
 ): Promise<string> {
@@ -275,7 +318,7 @@ async function renderFirstPage(
     Math.sqrt(MAX_CANVAS_PIXELS / (bounds.width * bounds.height)),
   );
   const viewport = page.getViewport({ scale });
-  const canvas = win.document.createElement("canvas");
+  const canvas = ownerDocument.createElement("canvas");
   canvas.width = Math.ceil(Math.min(viewport.width, MAX_CANVAS_EDGE));
   canvas.height = Math.ceil(Math.min(viewport.height, MAX_CANVAS_EDGE));
   const context = canvas.getContext("2d", {

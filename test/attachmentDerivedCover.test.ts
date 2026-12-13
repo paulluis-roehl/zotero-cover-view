@@ -364,6 +364,34 @@ describe("attachment-derived cover", function () {
       assert.isAbove(inked, 0.95);
     });
 
+    it("shows content through a luminosity soft mask", async function () {
+      // Red fills the page; the mask hides its left half.
+      const { inked } = await paintedPage({
+        content: "/GS1 gs 1 0 0 rg 0 0 100 100 re f",
+        page: "/Resources << /ExtGState << /GS1 5 0 R >> >>",
+        objects: [
+          "<< /Type /ExtGState /SMask << /S /Luminosity /G 6 0 R >> >>",
+          pdfStream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceGray >>",
+            "0 g 0 0 50 100 re f 1 g 50 0 50 100 re f",
+          ),
+        ],
+      });
+      assert.closeTo(inked, 0.5, 0.1);
+    });
+
+    it("shows colours through a transfer function", async function () {
+      // White fills the page; the function inverts it to black.
+      const { inked } = await paintedPage({
+        content: "/GS1 gs 1 g 0 0 100 100 re f",
+        page: "/Resources << /ExtGState << /GS1 5 0 R >> >>",
+        objects: [
+          "<< /Type /ExtGState /TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >> >>",
+        ],
+      });
+      assert.isAbove(inked, 0.95);
+    });
+
     it("shows annotation appearances stored in the PDF", async function () {
       const {
         colour: [red, green, blue],
