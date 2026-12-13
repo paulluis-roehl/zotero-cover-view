@@ -1,6 +1,6 @@
 import { assert } from "chai";
 import { findEPUBCoverURI, readURIText } from "../src/modules/covers/epubCover";
-import { findPDFCoverURI } from "../src/modules/covers/pdfCover";
+import { renderPDFCover } from "../src/modules/covers/pdfCover";
 import {
   epubBytes,
   imageBytes,
@@ -60,7 +60,11 @@ describe("test environment", function () {
         "book.pdf",
         pdfBytes({ width: 200, height: 300 }),
       );
-      assert.deepEqual(await decode((await findPDFCoverURI(path, 100))!), {
+      const cover = await scratchFile(
+        "cover.png",
+        await renderPDFCover(path, 100),
+      );
+      assert.deepEqual(await decode(Zotero.File.pathToFileURI(cover)), {
         width: 100,
         height: 150,
       });

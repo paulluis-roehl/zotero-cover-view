@@ -1,6 +1,6 @@
 import { assert } from "chai";
 import { CoverProvider } from "../src/modules/coverProvider";
-import { findPDFCoverURI } from "../src/modules/covers/pdfCover";
+import { renderPDFCover } from "../src/modules/covers/pdfCover";
 import { createItems, patch, track } from "./helpers/gridFixture";
 import {
   assertCover,
@@ -458,10 +458,13 @@ describe("attachment-derived cover", function () {
       it("is drawn from its first page without reading the whole file", async function () {
         const path = await largePDF();
         const bytesRead = watchReads(path);
-        const cover = await findPDFCoverURI(path);
+        const cover = await scratchFile(
+          "cover.png",
+          await renderPDFCover(path),
+        );
         const {
           colour: [red, green, blue],
-        } = await imagePaint(cover!);
+        } = await imagePaint(Zotero.File.pathToFileURI(cover));
         assert.isBelow(Math.max(red, green, blue), 60);
         assert.isBelow(bytesRead(), (await IOUtils.stat(path)).size! / 4);
       });
@@ -475,7 +478,7 @@ describe("attachment-derived cover", function () {
         });
         let error: unknown;
         try {
-          await findPDFCoverURI(path);
+          await renderPDFCover(path);
         } catch (caught) {
           error = caught;
         }
@@ -509,6 +512,13 @@ describe("attachment-derived cover", function () {
         const landscape = pdfBytes(LANDSCAPE_PAGE);
         assert.equal(landscape.length, (await IOUtils.stat(path)).size);
         await replacePDF(landscape);
+      });
+
+      it("and shown from there", async function () {
+        const { uri } = await displayedCover(item);
+        assert.match(uri, /^file:/);
+        const file = Services.io.newURI(uri).QueryInterface(Ci.nsIFileURL).file;
+        assert.isTrue(file.exists(), "the cover's file exists");
       });
 
       it("across sessions, until the attachment file is renamed", async function () {

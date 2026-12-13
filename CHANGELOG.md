@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- PDF covers now render from cached disk file instead of base64 string (improves performance)
+
 ### Fixed
 
 - render PDF covers that contain soft masks and transfer functions

@@ -8,9 +8,9 @@ import {
   cachePDFCover,
   createPDFCacheSignature,
   deleteCachedPDFCover,
-  findPDFCoverURI,
   getCachedPDFCover,
   isPDFAttachment,
+  renderPDFCover,
 } from "./covers/pdfCover";
 
 export interface CoverResult {
@@ -199,7 +199,7 @@ export class CoverProvider {
   static async findCoverResult(
     item: Zotero.Item,
     findEPUBCover: typeof findEPUBCoverURI = findEPUBCoverURI,
-    findPDFCover: typeof findPDFCoverURI = findPDFCoverURI,
+    renderPDF: typeof renderPDFCover = renderPDFCover,
     findImgCover: typeof findImgCoverURI = findImgCoverURI,
     findISBNCover: typeof findISBNCoverURI = findISBNCoverURI,
     generation = this.currentGeneration(item.id),
@@ -236,19 +236,17 @@ export class CoverProvider {
           cover = await findEPUBCover(filePath);
         } else {
           const signature = await createPDFCacheSignature(attachment, filePath);
-          const cached =
-            findPDFCover === findPDFCoverURI
-              ? await getCachedPDFCover(item.id, signature)
-              : null;
-          cover = cached ?? (await findPDFCover(filePath));
-          if (
-            cover &&
-            findPDFCover === findPDFCoverURI &&
-            !cached &&
-            this.currentGeneration(item.id) === generation
-          ) {
-            await cachePDFCover(item.id, signature, cover);
-          }
+          cover =
+            (await getCachedPDFCover(item.id, signature)) ??
+            (await cachePDFCover(
+              item.id,
+              signature,
+              await renderPDF(filePath),
+              {
+                // An outdated lookup must not delete the current one's cover.
+                replace: this.currentGeneration(item.id) === generation,
+              },
+            ));
         }
         if (cover) return { uri: cover, source: "attachment" };
       } catch (error) {

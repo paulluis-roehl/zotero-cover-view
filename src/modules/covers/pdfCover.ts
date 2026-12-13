@@ -65,8 +65,6 @@ interface PDFJSModule {
   };
 }
 
-const PNG_DATA_PREFIX = "data:image/png;base64,";
-
 export function isPDFAttachment(item: Zotero.Item): boolean {
   return (
     item.isFileAttachment() &&
@@ -78,11 +76,22 @@ export function isPDFAttachment(item: Zotero.Item): boolean {
 const diskCacheDirectory = (): string =>
   PathUtils.join(Zotero.DataDirectory.dir, "coverview", "covers");
 
-const diskCacheImagePath = (itemID: number): string =>
-  PathUtils.join(diskCacheDirectory(), `${itemID}.png`);
+/**
+ * Each version of an item's cover gets its own file, named after the
+ * signature, so that a cover URI never shows an outdated image.
+ */
+const diskCacheImagePath = (itemID: number, signature: string): string =>
+  PathUtils.join(
+    diskCacheDirectory(),
+    `${itemID}-${Zotero.Utilities.Internal.md5(signature, false)}.png`,
+  );
 
-const diskCacheSignaturePath = (itemID: number): string =>
-  PathUtils.join(diskCacheDirectory(), `${itemID}.signature`);
+/** Whether `name` is a cached cover file of the item, of any version. */
+const isDiskCacheFileOf = (itemID: number, name: string): boolean =>
+  name.startsWith(`${itemID}-`) ||
+  // Before covers were shown from disk: one image and its signature.
+  name === `${itemID}.png` ||
+  name === `${itemID}.signature`;
 
 export async function createPDFCacheSignature(
   attachment: Zotero.Item,
@@ -92,71 +101,84 @@ export async function createPDFCacheSignature(
   return `v4:${attachment.id}:${attachment.dateModified ?? ""}:${size ?? ""}:${lastModified ?? ""}:${filePath}`;
 }
 
+/** Deletions in progress, by item: a cover must not be read or written meanwhile. */
+const deletions = new Map<number, Promise<void>>();
+
+/** The URI of the item's cover cached on disk for `signature`, if any. */
 export async function getCachedPDFCover(
   itemID: number,
   signature: string,
 ): Promise<string | null> {
-  try {
-    const cachedSignature = await IOUtils.readUTF8(
-      diskCacheSignaturePath(itemID),
-    );
-    if (cachedSignature !== signature) return null;
-
-    const bytes = await IOUtils.read(diskCacheImagePath(itemID));
-    if (!isPNG(bytes)) return null;
-    return `${PNG_DATA_PREFIX}${encodeBase64(bytes)}`;
-  } catch {
-    return null;
-  }
+  await deletions.get(itemID);
+  const path = diskCacheImagePath(itemID, signature);
+  return (await IOUtils.exists(path)) ? Zotero.File.pathToFileURI(path) : null;
 }
 
+/**
+ * Cache `png` on disk as the item's cover for `signature` and return its URI.
+ * With `replace`, other versions of the item's cover are deleted.
+ */
 export async function cachePDFCover(
   itemID: number,
   signature: string,
-  data: string,
-): Promise<void> {
-  try {
-    if (!data.startsWith(PNG_DATA_PREFIX)) return;
-
-    const directory = diskCacheDirectory();
-    const imagePath = diskCacheImagePath(itemID);
-    const signaturePath = diskCacheSignaturePath(itemID);
-    await IOUtils.makeDirectory(directory, { createAncestors: true });
-    await IOUtils.write(
-      imagePath,
-      decodeBase64(data.slice(PNG_DATA_PREFIX.length)),
-      {
-        tmpPath: `${imagePath}.tmp`,
-      },
-    );
-    await IOUtils.writeUTF8(signaturePath, signature, {
-      tmpPath: `${signaturePath}.tmp`,
-    });
-  } catch (error) {
-    ztoolkit.log("Failed to write PDF cover cache", itemID, error);
-  }
+  png: Uint8Array,
+  { replace = true }: { replace?: boolean } = {},
+): Promise<string> {
+  await deletions.get(itemID);
+  const path = diskCacheImagePath(itemID, signature);
+  await IOUtils.makeDirectory(diskCacheDirectory(), { createAncestors: true });
+  await IOUtils.write(path, png, { tmpPath: `${path}.tmp` });
+  if (replace) await deleteCachedPDFCover(itemID, path);
+  return Zotero.File.pathToFileURI(path);
 }
 
-export async function deleteCachedPDFCover(itemID: number): Promise<void> {
+/** Delete all cached versions of the item's cover, except at `keep`. */
+export function deleteCachedPDFCover(
+  itemID: number,
+  keep?: string,
+): Promise<void> {
+  const deletion = (deletions.get(itemID) ?? Promise.resolve())
+    .then(() => deleteCachedFiles(itemID, keep))
+    .finally(() => {
+      if (deletions.get(itemID) === deletion) deletions.delete(itemID);
+    });
+  deletions.set(itemID, deletion);
+  return deletion;
+}
+
+async function deleteCachedFiles(itemID: number, keep?: string): Promise<void> {
+  const directory = diskCacheDirectory();
+  let children: string[];
+  try {
+    children = await IOUtils.getChildren(directory, { ignoreAbsent: true });
+  } catch {
+    return;
+  }
   await Promise.all(
-    [diskCacheImagePath(itemID), diskCacheSignaturePath(itemID)].map((path) =>
-      IOUtils.remove(path, { ignoreAbsent: true }).catch(() => {}),
-    ),
+    children
+      .filter(
+        (path) =>
+          path !== keep && isDiskCacheFileOf(itemID, PathUtils.filename(path)),
+      )
+      .map((path) =>
+        IOUtils.remove(path, { ignoreAbsent: true }).catch(() => {}),
+      ),
   );
 }
 
 /**
- * Render the first page with the same PDF.js engine and decoder assets as Zotero's reader.
+ * Render the first page as PNG, with the same PDF.js engine and decoder
+ * assets as Zotero's reader.
  *
  * Range reads and their failure handling are adapted from `localPDFSource`
  * and `renderPDF` in ZoteroThumbLibrary 0.1.10
  * (https://github.com/gchapron/ZoteroThumbLibrary), by Guillaume Chapron,
  * AGPL-3.0-or-later.
  */
-export async function findPDFCoverURI(
+export async function renderPDFCover(
   filePath: string,
   targetWidth?: number,
-): Promise<string | null> {
+): Promise<Uint8Array> {
   if (
     targetWidth !== undefined &&
     (!Number.isFinite(targetWidth) || targetWidth <= 0)
@@ -310,7 +332,7 @@ async function renderFirstPage(
   ownerDocument: Document,
   document: PDFDocument,
   targetWidth?: number,
-): Promise<string> {
+): Promise<Uint8Array> {
   const page = await document.getPage(1);
   const bounds = page.getViewport({ scale: 1 });
   const scale = Math.min(
@@ -330,7 +352,11 @@ async function renderFirstPage(
     viewport,
     annotationMode: PDFJS_ANNOTATION_MODE_ENABLE,
   }).promise;
-  return canvas.toDataURL("image/png");
+  const png = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, "image/png"),
+  );
+  if (!png) throw new Error("Cannot encode PDF cover");
+  return new Uint8Array(await png.arrayBuffer());
 }
 
 function coverScale(
@@ -343,33 +369,4 @@ function coverScale(
     targetWidth === undefined ? DEFAULT_COVER_EDGE / edge : targetWidth / width,
     MAX_CANVAS_EDGE / edge,
   );
-}
-
-function encodeBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunkSize = 8192;
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(
-      ...bytes.subarray(offset, offset + chunkSize),
-    );
-  }
-  const win = Zotero.getMainWindow();
-  if (!win) throw new Error("Cannot encode PDF cover without a Zotero window");
-  return win.btoa(binary);
-}
-
-function decodeBase64(value: string): Uint8Array {
-  const win = Zotero.getMainWindow();
-  if (!win) throw new Error("Cannot decode PDF cover without a Zotero window");
-  const binary = win.atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
-}
-
-function isPNG(bytes: Uint8Array): boolean {
-  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
-  return signature.every((byte, index) => bytes[index] === byte);
 }
