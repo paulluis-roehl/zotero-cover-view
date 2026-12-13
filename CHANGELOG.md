@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- update dependency on `zotero-plugin-toolkit` from `^5.2.0` to `^6.0.0` (closes #21)
+
 ## [0.6.2] - 2026-12-13
 
 ### Changed
